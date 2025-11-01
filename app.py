@@ -50,6 +50,56 @@ def which_side_of_line(point, line_start, line_end):
     x2, y2 = line_end
     return ((x2 - x1) * (y0 - y1) - (y2 - y1) * (x0 - x1))
 
+def point_to_line_distance(point, line_start, line_end):
+    """Calculate perpendicular distance from point to line"""
+    x0, y0 = point
+    x1, y1 = line_start
+    x2, y2 = line_end
+
+    num = abs((y2 - y1) * x0 - (x2 - x1) * y0 + x2 * y1 - y2 * x1)
+    den = np.sqrt((y2 - y1)**2 + (x2 - x1)**2)
+
+    if den == 0:
+        return 0
+    return num / den
+
+def check_line_crossing(track_id, new_centroid, line_start, line_end, track_history, track_counted, line_counts, line_offset=15):
+    """Check if track crossed the counting line - ORIGINAL WORKING LOGIC"""
+    # Check if already counted
+    if track_counted.get(track_id, False):
+        return
+
+    # Get previous centroid
+    if track_id not in track_history:
+        # First time seeing this track, store it
+        track_history[track_id] = new_centroid
+        return
+
+    old_centroid = track_history[track_id]
+
+    # Calculate which side of the line each centroid is on
+    old_side = which_side_of_line(old_centroid, line_start, line_end)
+    new_side = which_side_of_line(new_centroid, line_start, line_end)
+
+    # Update history
+    track_history[track_id] = new_centroid
+
+    # Check if crossed the line (sign changed)
+    if old_side * new_side < 0:
+        # Verify the crossing is near the line (not far away)
+        dist = point_to_line_distance(new_centroid, line_start, line_end)
+
+        if dist < line_offset * 3:  # Within reasonable distance
+            # Determine direction of crossing
+            if old_side > 0 and new_side < 0:
+                line_counts['in'] += 1
+                track_counted[track_id] = True
+                print(f"✓ Person IN  [ID: {track_id}] - Total IN: {line_counts['in']}")
+            elif old_side < 0 and new_side > 0:
+                line_counts['out'] += 1
+                track_counted[track_id] = True
+                print(f"✓ Person OUT [ID: {track_id}] - Total OUT: {line_counts['out']}")
+
 def process_video(video_path, zones, lines, output_path):
     """Process video with zone detection and line counting using Supervision"""
 
@@ -86,23 +136,21 @@ def process_video(video_path, zones, lines, output_path):
             text_scale=0.8
         )
 
-    # Create Supervision line zones for counting
-    sv_line_zones = {}
-    line_annotators = {}
+    # Create line counting data structures - ORIGINAL WORKING LOGIC
+    line_data = {}
     for line in lines:
-        start = sv.Point(int(line['start']['x'] * width), int(line['start']['y'] * height))
-        end = sv.Point(int(line['end']['x'] * width), int(line['end']['y'] * height))
-        sv_line_zones[line['name']] = sv.LineZone(start=start, end=end)
-        line_annotators[line['name']] = sv.LineZoneAnnotator(
-            thickness=3,
-            text_thickness=2,
-            text_scale=0.6,
-            color=sv.Color(r=line['color'][2], g=line['color'][1], b=line['color'][0])
-        )
+        line_data[line['name']] = {
+            'start': (int(line['start']['x'] * width), int(line['start']['y'] * height)),
+            'end': (int(line['end']['x'] * width), int(line['end']['y'] * height)),
+            'color': line['color'],
+            'track_history': {},  # Store previous centroids for each track
+            'track_counted': {},  # Track if ID already counted
+            'counts': {'in': 0, 'out': 0}  # IN/OUT counts
+        }
 
     # Tracking data
     zone_ids = {zone['name']: set() for zone in zones}
-    track_history = {}  # Store centroid history for trails
+    track_history = {}  # Store centroid history for trails (separate from line counting)
 
     frame_count = 0
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -194,11 +242,30 @@ def process_video(video_path, zones, lines, output_path):
                             if in_zone:
                                 zone_ids[zone_name].add(int(detections.tracker_id[idx]))
 
-                # Process line zones with Supervision
-                for line_name, sv_line_zone in sv_line_zones.items():
-                    # Trigger line crossing and get counts
-                    sv_line_zone.trigger(detections=detections)
-                    # LineZone automatically tracks in/out counts internally
+                # Process line crossings with ORIGINAL WORKING LOGIC
+                for i in range(len(detections)):
+                    if detections.tracker_id is not None:
+                        tracker_id = int(detections.tracker_id[i])
+
+                        # Get bounding box
+                        x1, y1, x2, y2 = detections.xyxy[i].astype(int)
+
+                        # Calculate centroid
+                        centroid_x = (x1 + x2) // 2
+                        centroid_y = (y1 + y2) // 2
+                        centroid = (centroid_x, centroid_y)
+
+                        # Check crossing for each line
+                        for line_name, line_info in line_data.items():
+                            check_line_crossing(
+                                tracker_id,
+                                centroid,
+                                line_info['start'],
+                                line_info['end'],
+                                line_info['track_history'],
+                                line_info['track_counted'],
+                                line_info['counts']
+                            )
 
         # Draw zones with custom ACTIVE/NOT ACTIVE status
         for zone in zones:
@@ -242,84 +309,54 @@ def process_video(video_path, zones, lines, output_path):
             cv2.putText(frame, label, (label_pos[0], label_pos[1] - 10),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
 
-        # Draw line zones using Supervision with enhanced IN/OUT labels
-        for idx, (line_name, line_annotator) in enumerate(line_annotators.items()):
-            # Draw line with counts using Supervision
-            frame = line_annotator.annotate(
-                frame=frame,
-                line_counter=sv_line_zones[line_name]
-            )
+        # Draw counting lines with ORIGINAL WORKING LOGIC visual style
+        for line_name, line_info in line_data.items():
+            start = line_info['start']
+            end = line_info['end']
 
-            # Get line details for custom IN/OUT labels
-            line = lines[idx]
-            start_x = int(line['start']['x'] * width)
-            start_y = int(line['start']['y'] * height)
-            end_x = int(line['end']['x'] * width)
-            end_y = int(line['end']['y'] * height)
+            # Draw main counting line (yellow/cyan color)
+            cv2.line(frame, start, end, (0, 255, 255), 3)
 
-            # Calculate midpoint and perpendicular direction
-            mid_x = (start_x + end_x) // 2
-            mid_y = (start_y + end_y) // 2
+            # Calculate midpoint
+            mid_x = (start[0] + end[0]) // 2
+            mid_y = (start[1] + end[1]) // 2
 
-            # Get current counts from Supervision LineZone
-            in_count = sv_line_zones[line_name].in_count
-            out_count = sv_line_zones[line_name].out_count
+            # Get current counts
+            in_count = line_info['counts']['in']
+            out_count = line_info['counts']['out']
 
-            # Draw IN label above the line
-            in_label = f"IN: {in_count}"
-            (in_w, in_h), _ = cv2.getTextSize(in_label, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
-            # Background for IN label
-            cv2.rectangle(frame, (mid_x - 20, mid_y - 60), (mid_x + in_w + 20, mid_y - 25), (0, 0, 0), -1)
-            cv2.rectangle(frame, (mid_x - 20, mid_y - 60), (mid_x + in_w + 20, mid_y - 25), (0, 255, 0), 2)
-            cv2.putText(frame, in_label, (mid_x, mid_y - 35),
+            # Draw IN label above the line (GREEN)
+            cv2.rectangle(frame, (mid_x + 10, mid_y - 35), (mid_x + 80, mid_y - 5), (0, 0, 0), -1)
+            cv2.putText(frame, "IN", (mid_x + 20, mid_y - 12),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
 
-            # Draw OUT label below the line
-            out_label = f"OUT: {out_count}"
-            (out_w, out_h), _ = cv2.getTextSize(out_label, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
-            # Background for OUT label
-            cv2.rectangle(frame, (mid_x - 20, mid_y + 25), (mid_x + out_w + 20, mid_y + 60), (0, 0, 0), -1)
-            cv2.rectangle(frame, (mid_x - 20, mid_y + 25), (mid_x + out_w + 20, mid_y + 60), (0, 0, 255), 2)
-            cv2.putText(frame, out_label, (mid_x, mid_y + 50),
+            # Draw OUT label below the line (RED)
+            cv2.rectangle(frame, (mid_x + 10, mid_y + 5), (mid_x + 100, mid_y + 40), (0, 0, 0), -1)
+            cv2.putText(frame, "OUT", (mid_x + 20, mid_y + 30),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
 
-            # Draw arrow indicators for direction
-            # Arrow pointing up for IN
-            arrow_up = np.array([[mid_x - 60, mid_y - 40], [mid_x - 70, mid_y - 50], [mid_x - 50, mid_y - 50]], np.int32)
-            cv2.fillPoly(frame, [arrow_up], (0, 255, 0))
-
-            # Arrow pointing down for OUT
-            arrow_down = np.array([[mid_x - 60, mid_y + 40], [mid_x - 70, mid_y + 30], [mid_x - 50, mid_y + 30]], np.int32)
-            cv2.fillPoly(frame, [arrow_down], (0, 0, 255))
-
-        # Draw summary panel at top-right corner
+        # Draw summary panel at top-left corner - ORIGINAL WORKING STYLE
         if lines:  # Only if we have counting lines
-            panel_height = 100
-            panel_width = 250
-            panel_x = width - panel_width - 10
-            panel_y = 10
+            panel_height = 140
+            panel_width = 320
 
-            # Semi-transparent background
+            # Calculate total IN and OUT from original logic
+            total_in = sum(line_info['counts']['in'] for line_info in line_data.values())
+            total_out = sum(line_info['counts']['out'] for line_info in line_data.values())
+            total_inside = total_in - total_out
+
+            # Semi-transparent background at top-left
             overlay = frame.copy()
-            cv2.rectangle(overlay, (panel_x, panel_y), (width - 10, panel_y + panel_height), (0, 0, 0), -1)
+            cv2.rectangle(overlay, (0, 0), (panel_width, panel_height), (0, 0, 0), -1)
             cv2.addWeighted(overlay, 0.75, frame, 0.25, 0, frame)
 
-            # Border
-            cv2.rectangle(frame, (panel_x, panel_y), (width - 10, panel_y + panel_height), (255, 255, 255), 2)
-
-            # Title
-            cv2.putText(frame, "TOTAL COUNTS", (panel_x + 10, panel_y + 30),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-
-            # Calculate total IN and OUT
-            total_in = sum(sv_line_zones[line_name].in_count for line_name in sv_line_zones)
-            total_out = sum(sv_line_zones[line_name].out_count for line_name in sv_line_zones)
-
-            # Display totals
-            cv2.putText(frame, f"IN:  {total_in}", (panel_x + 20, panel_y + 60),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-            cv2.putText(frame, f"OUT: {total_out}", (panel_x + 20, panel_y + 90),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+            # Draw counts with large text
+            cv2.putText(frame, f"IN:  {total_in}", (15, 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 255, 0), 3)
+            cv2.putText(frame, f"OUT: {total_out}", (15, 85),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 0, 255), 3)
+            cv2.putText(frame, f"Inside: {total_inside}", (15, 125),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
 
         # Write frame
         out.write(frame)
@@ -327,13 +364,20 @@ def process_video(video_path, zones, lines, output_path):
     cap.release()
     out.release()
 
-    # Get line counts from Supervision LineZones
+    # Get line counts from ORIGINAL WORKING LOGIC
     final_line_counts = {}
-    for line_name, sv_line_zone in sv_line_zones.items():
+    for line_name, line_info in line_data.items():
         final_line_counts[line_name] = {
-            'in': int(sv_line_zone.in_count),
-            'out': int(sv_line_zone.out_count)
+            'in': int(line_info['counts']['in']),
+            'out': int(line_info['counts']['out'])
         }
+
+    print("\n" + "=" * 70)
+    print("VIDEO PROCESSING COMPLETE")
+    print("=" * 70)
+    for line_name, counts in final_line_counts.items():
+        print(f"{line_name}: IN={counts['in']} | OUT={counts['out']}")
+    print("=" * 70)
 
     return {
         'zones': {name: list(ids) for name, ids in zone_ids.items()},
