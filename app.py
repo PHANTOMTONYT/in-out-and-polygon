@@ -229,18 +229,34 @@ def process_video(video_path, zones, lines, output_path):
                                 thickness = max(1, int(3 * (j / len(points))))
                                 cv2.line(frame, points[j-1], points[j], (255, 0, 255), thickness)
 
-                # Process zones with Supervision
-                for zone_name, sv_zone in sv_zones.items():
-                    # Trigger zone for current detections
-                    sv_zone.trigger(detections=detections)
+                # Process zones with Supervision - handle different zone types
+                for zone in zones:
+                    zone_name = zone['name']
+                    zone_type = zone.get('type', 'customer')  # Default to customer if not specified
+                    sv_zone = sv_zones[zone_name]
 
-                    # Get tracker IDs in zone
-                    mask = sv_zone.trigger(detections=detections)
                     zone_ids[zone_name] = set()
-                    if detections.tracker_id is not None:
-                        for idx, in_zone in enumerate(mask):
-                            if in_zone:
-                                zone_ids[zone_name].add(int(detections.tracker_id[idx]))
+
+                    if zone_type == 'staff':
+                        # Staff Zone: Use centroid-based detection
+                        if detections.tracker_id is not None:
+                            for idx in range(len(detections)):
+                                x1, y1, x2, y2 = detections.xyxy[idx].astype(int)
+                                centroid_x = (x1 + x2) // 2
+                                centroid_y = (y1 + y2) // 2
+                                centroid = (centroid_x, centroid_y)
+
+                                # Check if centroid is in zone
+                                polygon_points = [[int(p['x'] * width), int(p['y'] * height)] for p in zone['points']]
+                                if point_in_polygon(centroid, polygon_points):
+                                    zone_ids[zone_name].add(int(detections.tracker_id[idx]))
+                    else:
+                        # Customer Zone: Use full bounding box detection (original behavior)
+                        mask = sv_zone.trigger(detections=detections)
+                        if detections.tracker_id is not None:
+                            for idx, in_zone in enumerate(mask):
+                                if in_zone:
+                                    zone_ids[zone_name].add(int(detections.tracker_id[idx]))
 
                 # Process line crossings with ORIGINAL WORKING LOGIC
                 for i in range(len(detections)):
@@ -274,15 +290,16 @@ def process_video(video_path, zones, lines, output_path):
             pts = np.array(polygon, np.int32)
             pts = pts.reshape((-1, 1, 2))
 
-            # Check if zone is active
-            is_active = len(zone_ids[zone_name]) > 0
+            # Count people in zone
+            people_count = len(zone_ids[zone_name])
+            zone_type = zone.get('type', 'customer')
 
-            # Choose color based on active status
-            if is_active:
-                border_color = (0, 255, 0)  # Green when active
+            # Choose color based on people count
+            if people_count > 0:
+                border_color = (0, 255, 0)  # Green when people present
                 fill_color = (0, 255, 0)
             else:
-                border_color = (0, 0, 255)  # Red when not active
+                border_color = (0, 0, 255)  # Red when empty
                 fill_color = (0, 0, 255)
 
             # Draw semi-transparent zone
@@ -293,21 +310,46 @@ def process_video(video_path, zones, lines, output_path):
             # Draw zone border
             cv2.polylines(frame, [pts], True, border_color, 3)
 
-            # Zone label with active status
-            status = "ACTIVE" if is_active else "NOT ACTIVE"
-            label = f"{zone_name}: {status}"
+            # Zone label with different display based on zone type
+            type_label = "STAFF" if zone_type == 'staff' else "CUSTOMER"
+            detection_method = "(Centroid)" if zone_type == 'staff' else "(Full Body)"
+
+            # Different label for staff vs customer zones
+            if zone_type == 'staff':
+                # Staff Zone: Show ACTIVE/NOT ACTIVE status
+                status = "ACTIVE" if people_count > 0 else "NOT ACTIVE"
+                label = f"{zone_name}: {status}"
+            else:
+                # Customer Zone: Show people count
+                if people_count == 1:
+                    label = f"{zone_name}: {people_count} Person"
+                else:
+                    label = f"{zone_name}: {people_count} People"
+
+            label2 = f"{type_label} {detection_method}"
 
             # Calculate label position at top of polygon
             label_pos = polygon[0]
 
             # Add background to label for better visibility
             (label_w, label_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+            (label2_w, label2_h), _ = cv2.getTextSize(label2, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+
+            # Draw main label
             cv2.rectangle(frame,
                          (label_pos[0] - 5, label_pos[1] - label_h - 15),
-                         (label_pos[0] + label_w + 5, label_pos[1] - 5),
+                         (label_pos[0] + max(label_w, label2_w) + 5, label_pos[1] - 5),
                          border_color, -1)
             cv2.putText(frame, label, (label_pos[0], label_pos[1] - 10),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+
+            # Draw zone type label below main label
+            cv2.rectangle(frame,
+                         (label_pos[0] - 5, label_pos[1] + 5),
+                         (label_pos[0] + label2_w + 5, label_pos[1] + label2_h + 10),
+                         border_color, -1)
+            cv2.putText(frame, label2, (label_pos[0], label_pos[1] + label2_h + 5),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
 
         # Draw counting lines with ORIGINAL WORKING LOGIC visual style
         for line_name, line_info in line_data.items():

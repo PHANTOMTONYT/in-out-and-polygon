@@ -311,11 +311,17 @@
                     <div class="instructions">
                         <h4>How to draw:</h4>
                         <ul>
+                            <li>Select zone type (Staff/Customer)</li>
                             <li>Click "Start Drawing Zone"</li>
                             <li>Click on video to add points (min 3)</li>
                             <li>Click "Finish Polygon" or right-click</li>
                         </ul>
                     </div>
+                    <label for="zoneType" style="display: block; margin: 10px 0 5px 0; font-weight: 600; color: #667eea;">Zone Type:</label>
+                    <select id="zoneType" style="width: 100%; padding: 8px; margin: 5px 0; border: 1px solid #ddd; border-radius: 5px; font-size: 14px;">
+                        <option value="staff">Staff Zone</option>
+                        <option value="customer">Customer Zone</option>
+                    </select>
                     <input type="text" id="zoneName" placeholder="Zone name (e.g., Staff Zone)">
                     <button class="btn btn-primary" id="addZone">Start Drawing Zone</button>
                     <button class="btn btn-success" id="finishZone" style="display:none;">Finish Polygon</button>
@@ -429,16 +435,18 @@
         // Add zone button
         document.getElementById('addZone').addEventListener('click', () => {
             const name = document.getElementById('zoneName').value || `Zone ${zones.length + 1}`;
+            const zoneType = document.getElementById('zoneType').value;
             drawingMode = 'zone';
             currentZone = {
                 name: name,
+                type: zoneType,
                 points: [],
                 color: colors[colorIndex % colors.length]
             };
             colorIndex++;
             document.getElementById('addZone').style.display = 'none';
             document.getElementById('finishZone').style.display = 'block';
-            showStatus(`Drawing zone "${name}". Click to add points (need at least 3).`, 'success');
+            showStatus(`Drawing ${zoneType} zone "${name}". Click to add points (need at least 3).`, 'success');
         });
 
         // Finish zone button
@@ -634,12 +642,13 @@
             list.innerHTML = '';
             zones.forEach((zone, index) => {
                 const [r, g, b] = zone.color;
+                const zoneTypeLabel = zone.type === 'staff' ? '👔 Staff' : '👥 Customer';
                 const div = document.createElement('div');
                 div.className = 'zone-item';
                 div.innerHTML = `
                     <span>
                         <span class="color-preview" style="background: rgb(${r}, ${g}, ${b})"></span>
-                        ${zone.name} (${zone.points.length} points)
+                        ${zone.name} (${zoneTypeLabel}, ${zone.points.length} points)
                     </span>
                     <button class="delete-btn" onclick="deleteZone(${index})">Delete</button>
                 `;
